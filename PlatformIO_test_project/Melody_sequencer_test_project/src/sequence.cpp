@@ -1,8 +1,9 @@
 #include "sequence.h"
 
 #include <Arduino.h>
-
 #include "board_pins.h"
+
+#if 0 // Button-driven sequence, temporarily disabled for hardware testing.
 #include "gate_output.h"
 #include "mcp4821.h"
 
@@ -186,3 +187,112 @@ void sequenceSetTempoBpm(uint16_t bpm) {
 		tempoBpm = bpm;
 	}
 }
+#endif
+
+#include "mcp4821.h"
+
+namespace {
+
+constexpr uint8_t HW_TEST_LEVEL_COUNT = 25;
+constexpr unsigned long HW_TEST_INTERVAL_MS = 1000;
+constexpr unsigned long BUTTON_DEBOUNCE_MS = 35;
+constexpr unsigned long BUTTON_SCAN_INTERVAL_MS = 10;
+constexpr unsigned int CHANNEL_SETTLE_US = 100;
+
+struct ButtonState {
+	bool stableState;
+	bool lastReading;
+	unsigned long lastChangeMs;
+};
+
+uint8_t hwTestLevel = 0;
+unsigned long lastHwTestLevelMs = 0;
+unsigned long lastButtonScanMs = 0;
+ButtonState startButton{HIGH, HIGH, 0};
+ButtonState encoderButton{HIGH, HIGH, 0};
+ButtonState stepButtons[3] = {
+		{HIGH, HIGH, 0},
+		{HIGH, HIGH, 0},
+		{HIGH, HIGH, 0},
+};
+
+bool pressedEvent(ButtonState &button, uint8_t pin, unsigned long now) {
+	const bool reading = digitalRead(pin);
+	if (reading != button.lastReading) {
+		button.lastReading = reading;
+		button.lastChangeMs = now;
+	}
+
+	if (reading != button.stableState
+			&& now - button.lastChangeMs >= BUTTON_DEBOUNCE_MS) {
+		button.stableState = reading;
+		return reading == LOW;
+	}
+
+	return false;
+}
+
+void selectButtonChannel(uint8_t channel) {
+	digitalWrite(BoardPins::DEMUX_A, channel & 0x01);
+	digitalWrite(BoardPins::DEMUX_B, (channel >> 1) & 0x01);
+	digitalWrite(BoardPins::DEMUX_C, (channel >> 2) & 0x01);
+}
+
+// HW Test: Button Press
+void scanButtons(unsigned long now) {
+	if (pressedEvent(startButton, BoardPins::START_STOP, now)) {
+		Serial.println(F("Button press detected"));
+	}
+	if (pressedEvent(encoderButton, BoardPins::ENCODER_SWITCH, now)) {
+		Serial.println(F("Button press detected"));
+	}
+
+	for (uint8_t channel = 0; channel < 3; ++channel) {
+		selectButtonChannel(channel);
+		delayMicroseconds(CHANNEL_SETTLE_US);
+		if (pressedEvent(stepButtons[channel], BoardPins::STEP_IN, now)) {
+			Serial.println(F("Button press detected"));
+		}
+	}
+
+	selectButtonChannel(0);
+}
+
+void outputHwTestLevel() {
+	const uint16_t milliVolts =
+			1000 + (static_cast<uint16_t>(hwTestLevel) * 1000 + 6) / 12;
+	mcp4821WriteVoltageMilliVolts(milliVolts);
+}
+
+} // namespace
+
+// HW Test Sequence: step through every supported sequencer voltage once per second.
+void sequenceBegin() {
+	pinMode(BoardPins::DEMUX_A, OUTPUT);
+	pinMode(BoardPins::DEMUX_B, OUTPUT);
+	pinMode(BoardPins::DEMUX_C, OUTPUT);
+	pinMode(BoardPins::START_STOP, INPUT_PULLUP);
+	pinMode(BoardPins::STEP_IN, INPUT_PULLUP);
+	pinMode(BoardPins::ENCODER_SWITCH, INPUT_PULLUP);
+	hwTestLevel = 0;
+	lastHwTestLevelMs = millis();
+	lastButtonScanMs = lastHwTestLevelMs;
+	outputHwTestLevel();
+}
+
+void sequenceUpdate(unsigned long now, bool, bool) {
+	if (now - lastButtonScanMs >= BUTTON_SCAN_INTERVAL_MS) {
+		lastButtonScanMs = now;
+		scanButtons(now);
+	}
+
+	if (now - lastHwTestLevelMs >= HW_TEST_INTERVAL_MS) {
+		lastHwTestLevelMs = now;
+		hwTestLevel = (hwTestLevel + 1) % HW_TEST_LEVEL_COUNT;
+		outputHwTestLevel();
+	}
+}
+
+void sequenceApplyEncoderDelta(int8_t) {}
+
+void sequenceSetTempoBpm(uint16_t) {}
