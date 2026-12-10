@@ -50,9 +50,9 @@ namespace BoardPins {
     // ========================================================
     // Rotary Encoder Inputs
     // ========================================================
-    constexpr uint8_t ENCODER_A = 2;
+    constexpr uint8_t ENCODER_A = 2; 
     constexpr uint8_t ENCODER_SWITCH = 4;
-    constexpr uint8_t ENCODER_B = A2;
+    constexpr uint8_t ENCODER_B = A3;
 
     // ========================================================
     // Controls & Gate Pulse Input
